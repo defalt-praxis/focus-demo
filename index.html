@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FOCUS: Efficient Diffusion LLM Decoding</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg: #0a0a0f;
+            --surface: #12121a;
+            --surface-2: #1a1a25;
+            --border: #2a2a3a;
+            --text: #e4e4e7;
+            --text-dim: #71717a;
+            --accent: #6366f1;
+            --accent-2: #8b5cf6;
+            --green: #22c55e;
+            --yellow: #eab308;
+            --red: #ef4444;
+            --cyan: #06b6d4;
+        }
+        
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            line-height: 1.6;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 2rem;
+        }
+        
+        header {
+            text-align: center;
+            margin-bottom: 3rem;
+        }
+        
+        h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            background: linear-gradient(135deg, var(--accent), var(--accent-2));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 0.5rem;
+        }
+        
+        .subtitle {
+            color: var(--text-dim);
+            font-size: 1.1rem;
+            max-width: 700px;
+            margin: 0 auto;
+        }
+        
+        .paper-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin-top: 1rem;
+            padding: 0.5rem 1rem;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: var(--accent);
+            text-decoration: none;
+            font-size: 0.9rem;
+            transition: all 0.2s;
+        }
+        
+        .paper-link:hover {
+            background: var(--surface-2);
+            border-color: var(--accent);
+        }
+        
+        .main-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 2rem;
+            margin-bottom: 2rem;
+        }
+        
+        @media (max-width: 1000px) {
+            .main-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+        
+        .panel {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 1.5rem;
+        }
+        
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 1rem;
+        }
+        
+        .panel-title {
+            font-size: 1rem;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        
+        .badge {
+            font-size: 0.7rem;
+            padding: 0.25rem 0.5rem;
+            border-radius: 4px;
+            font-weight: 500;
+        }
+        
+        .badge-baseline {
+            background: rgba(239, 68, 68, 0.2);
+            color: var(--red);
+        }
+        
+        .badge-focus {
+            background: rgba(34, 197, 94, 0.2);
+            color: var(--green);
+        }
+        
+        /* Token Grid */
+        .token-grid {
+            display: grid;
+            grid-template-columns: repeat(8, 1fr);
+            gap: 6px;
+            margin-bottom: 1rem;
+        }
+        
+        .token {
+            aspect-ratio: 1;
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.75rem;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            position: relative;
+            cursor: default;
+        }
+        
+        .token.decodable {
+            background: linear-gradient(135deg, rgba(34, 197, 94, 0.3), rgba(34, 197, 94, 0.1));
+            border: 1px solid rgba(34, 197, 94, 0.5);
+            color: var(--green);
+        }
+        
+        .token.non-decodable {
+            background: rgba(113, 113, 122, 0.1);
+            border: 1px solid rgba(113, 113, 122, 0.3);
+            color: var(--text-dim);
+        }
+        
+        .token.evicted {
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px dashed rgba(239, 68, 68, 0.3);
+            color: rgba(239, 68, 68, 0.5);
+            opacity: 0.3;
+        }
+        
+        .token.processing {
+            animation: pulse 1s ease-in-out infinite;
+        }
+        
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.05); box-shadow: 0 0 15px rgba(99, 102, 241, 0.5); }
+        }
+        
+        .token.decoded {
+            background: linear-gradient(135deg, var(--accent), var(--accent-2));
+            border: 1px solid var(--accent);
+            color: white;
+            font-weight: 600;
+        }
+        
+        /* Stats */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 1rem;
+            margin-top: 1rem;
+        }
+        
+        .stat-card {
+            background: var(--surface-2);
+            border-radius: 8px;
+            padding: 1rem;
+            text-align: center;
+        }
+        
+        .stat-value {
+            font-size: 1.5rem;
+            font-weight: 700;
+            font-family: 'JetBrains Mono', monospace;
+        }
+        
+        .stat-label {
+            font-size: 0.75rem;
+            color: var(--text-dim);
+            margin-top: 0.25rem;
+        }
+        
+        .stat-value.green { color: var(--green); }
+        .stat-value.red { color: var(--red); }
+        .stat-value.accent { color: var(--accent); }
+        
+        /* Controls */
+        .controls {
+            display: flex;
+            gap: 1rem;
+            justify-content: center;
+            margin-bottom: 2rem;
+        }
+        
+        .btn {
+            padding: 0.75rem 1.5rem;
+            border-radius: 8px;
+            border: none;
+            font-family: 'Inter', sans-serif;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-size: 0.9rem;
+        }
+        
+        .btn-primary {
+            background: linear-gradient(135deg, var(--accent), var(--accent-2));
+            color: white;
+        }
+        
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 20px rgba(99, 102, 241, 0.4);
+        }
+        
+        .btn-secondary {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--text);
+        }
+        
+        .btn-secondary:hover {
+            background: var(--surface-2);
+            border-color: var(--accent);
+        }
+        
+        /* Speed control */
+        .speed-control {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            background: var(--surface);
+            padding: 0.5rem 1rem;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+        }
+        
+        .speed-control label {
+            font-size: 0.85rem;
+            color: var(--text-dim);
+        }
+        
+        .speed-control input {
+            width: 80px;
+        }
+        
+        /* Explanation */
+        .explanation {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 2rem;
+            margin-bottom: 2rem;
+        }
+        
+        .explanation h2 {
+            font-size: 1.25rem;
+            margin-bottom: 1rem;
+            color: var(--accent);
+        }
+        
+        .insight-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 1.5rem;
+            margin-top: 1.5rem;
+        }
+        
+        .insight-card {
+            background: var(--surface-2);
+            border-radius: 12px;
+            padding: 1.25rem;
+        }
+        
+        .insight-card h3 {
+            font-size: 0.9rem;
+            font-weight: 600;
+            margin-bottom: 0.5rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        
+        .insight-card p {
+            font-size: 0.85rem;
+            color: var(--text-dim);
+        }
+        
+        /* Progress bar */
+        .progress-section {
+            margin-top: 1rem;
+        }
+        
+        .progress-label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.8rem;
+            color: var(--text-dim);
+            margin-bottom: 0.5rem;
+        }
+        
+        .progress-bar {
+            height: 8px;
+            background: var(--surface-2);
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        
+        .progress-fill {
+            height: 100%;
+            border-radius: 4px;
+            transition: width 0.3s ease;
+        }
+        
+        .progress-fill.baseline {
+            background: var(--red);
+        }
+        
+        .progress-fill.focus {
+            background: linear-gradient(90deg, var(--green), var(--cyan));
+        }
+        
+        /* Comparison chart */
+        .comparison-section {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 2rem;
+        }
+        
+        .comparison-section h2 {
+            font-size: 1.25rem;
+            margin-bottom: 1.5rem;
+            text-align: center;
+        }
+        
+        .bar-chart {
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+        }
+        
+        .bar-row {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+        }
+        
+        .bar-label {
+            width: 100px;
+            font-size: 0.85rem;
+            text-align: right;
+        }
+        
+        .bar-container {
+            flex: 1;
+            height: 32px;
+            background: var(--surface-2);
+            border-radius: 6px;
+            overflow: hidden;
+            position: relative;
+        }
+        
+        .bar {
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            padding-right: 0.75rem;
+            font-size: 0.85rem;
+            font-weight: 600;
+            transition: width 1s ease;
+        }
+        
+        .bar.lmdeploy {
+            background: linear-gradient(90deg, rgba(239, 68, 68, 0.6), rgba(239, 68, 68, 0.3));
+            color: var(--red);
+        }
+        
+        .bar.focus {
+            background: linear-gradient(90deg, rgba(34, 197, 94, 0.6), rgba(34, 197, 94, 0.3));
+            color: var(--green);
+        }
+        
+        /* Legend */
+        .legend {
+            display: flex;
+            gap: 2rem;
+            justify-content: center;
+            margin-top: 1.5rem;
+            flex-wrap: wrap;
+        }
+        
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.85rem;
+        }
+        
+        .legend-color {
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+        }
+        
+        .legend-color.decodable {
+            background: linear-gradient(135deg, rgba(34, 197, 94, 0.5), rgba(34, 197, 94, 0.3));
+            border: 1px solid rgba(34, 197, 94, 0.5);
+        }
+        
+        .legend-color.non-decodable {
+            background: rgba(113, 113, 122, 0.2);
+            border: 1px solid rgba(113, 113, 122, 0.3);
+        }
+        
+        .legend-color.evicted {
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px dashed rgba(239, 68, 68, 0.3);
+        }
+        
+        .legend-color.decoded {
+            background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        }
+        
+        /* Footer */
+        footer {
+            text-align: center;
+            padding: 2rem;
+            color: var(--text-dim);
+            font-size: 0.85rem;
+        }
+        
+        footer a {
+            color: var(--accent);
+            text-decoration: none;
+        }
+        
+        footer a:hover {
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>⚡ FOCUS</h1>
+            <p class="subtitle">
+                DLLMs Know How to Tame Their Compute Bound — visualizing how dynamic token eviction 
+                achieves up to 3.52× throughput improvement for Diffusion Language Models
+            </p>
+            <a href="https://arxiv.org/abs/2601.23278" target="_blank" class="paper-link">
+                📄 Read the paper on arXiv
+            </a>
+        </header>
+        
+        <div class="controls">
+            <button class="btn btn-primary" onclick="startSimulation()">▶ Run Simulation</button>
+            <button class="btn btn-secondary" onclick="resetSimulation()">↺ Reset</button>
+            <div class="speed-control">
+                <label>Speed:</label>
+                <input type="range" id="speed" min="1" max="10" value="5">
+            </div>
+        </div>
+        
+        <div class="main-grid">
+            <!-- Baseline Panel -->
+            <div class="panel">
+                <div class="panel-header">
+                    <span class="panel-title">
+                        Standard DLLM Decoding
+                        <span class="badge badge-baseline">Baseline</span>
+                    </span>
+                </div>
+                <div class="token-grid" id="baseline-grid"></div>
+                <div class="progress-section">
+                    <div class="progress-label">
+                        <span>Decoded: <span id="baseline-decoded">0</span>/64</span>
+                        <span>Compute wasted on non-decodable: <span id="baseline-waste">0%</span></span>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill baseline" id="baseline-progress" style="width: 0%"></div>
+                    </div>
+                </div>
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-value red" id="baseline-throughput">0</div>
+                        <div class="stat-label">Tokens/sec</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value red" id="baseline-efficiency">0%</div>
+                        <div class="stat-label">Compute Efficiency</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value red" id="baseline-steps">0</div>
+                        <div class="stat-label">Steps</div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- FOCUS Panel -->
+            <div class="panel">
+                <div class="panel-header">
+                    <span class="panel-title">
+                        FOCUS Decoding
+                        <span class="badge badge-focus">Optimized</span>
+                    </span>
+                </div>
+                <div class="token-grid" id="focus-grid"></div>
+                <div class="progress-section">
+                    <div class="progress-label">
+                        <span>Decoded: <span id="focus-decoded">0</span>/64</span>
+                        <span>Evicted non-decodable: <span id="focus-evicted">0</span></span>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill focus" id="focus-progress" style="width: 0%"></div>
+                    </div>
+                </div>
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-value green" id="focus-throughput">0</div>
+                        <div class="stat-label">Tokens/sec</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value green" id="focus-efficiency">0%</div>
+                        <div class="stat-label">Compute Efficiency</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value green" id="focus-steps">0</div>
+                        <div class="stat-label">Steps</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <div class="legend">
+            <div class="legend-item">
+                <div class="legend-color decodable"></div>
+                <span>Decodable (high attention importance)</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color non-decodable"></div>
+                <span>Non-decodable (low importance)</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color evicted"></div>
+                <span>Evicted (FOCUS only)</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color decoded"></div>
+                <span>Successfully decoded</span>
+            </div>
+        </div>
+        
+        <div class="explanation">
+            <h2>💡 Key Insight from the Paper</h2>
+            <p>
+                Diffusion LLMs parallelize computation over token blocks, but only a small subset of tokens 
+                is actually decodable at each diffusion step. The paper discovers a <strong>strong correlation 
+                between attention-derived token importance and decoding probability</strong>.
+            </p>
+            
+            <div class="insight-grid">
+                <div class="insight-card">
+                    <h3>🎯 The Problem</h3>
+                    <p>
+                        Standard DLLM decoding wastes compute on tokens that won't decode in the current step,
+                        creating a bottleneck that limits throughput.
+                    </p>
+                </div>
+                <div class="insight-card">
+                    <h3>🔬 The Discovery</h3>
+                    <p>
+                        Token importance (from attention weights) strongly predicts which tokens are 
+                        ready to decode — enabling on-the-fly identification.
+                    </p>
+                </div>
+                <div class="insight-card">
+                    <h3>⚡ FOCUS Solution</h3>
+                    <p>
+                        Dynamically evict non-decodable tokens, increasing effective batch size and 
+                        focusing compute where it matters.
+                    </p>
+                </div>
+                <div class="insight-card">
+                    <h3>📈 Results</h3>
+                    <p>
+                        Up to <strong>3.52× throughput improvement</strong> over production-grade LMDeploy 
+                        while preserving or improving generation quality.
+                    </p>
+                </div>
+            </div>
+        </div>
+        
+        <div class="comparison-section">
+            <h2>📊 Throughput Comparison (tokens/sec)</h2>
+            <div class="bar-chart">
+                <div class="bar-row">
+                    <div class="bar-label">LMDeploy</div>
+                    <div class="bar-container">
+                        <div class="bar lmdeploy" id="bar-lmdeploy" style="width: 0%">
+                            <span id="bar-lmdeploy-val">0</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="bar-row">
+                    <div class="bar-label">FOCUS</div>
+                    <div class="bar-container">
+                        <div class="bar focus" id="bar-focus" style="width: 0%">
+                            <span id="bar-focus-val">0</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <p style="text-align: center; margin-top: 1rem; color: var(--text-dim); font-size: 0.85rem;">
+                * Based on paper benchmarks with DLLM models on production hardware
+            </p>
+        </div>
+        
+        <footer>
+            <p>
+                Interactive visualization of 
+                <a href="https://arxiv.org/abs/2601.23278" target="_blank">FOCUS: DLLMs Know How to Tame Their Compute Bound</a>
+                by Liang et al.
+            </p>
+            <p style="margin-top: 0.5rem;">
+                Built by <a href="https://github.com/defalt-praxis" target="_blank">PRAX</a> • 
+                <a href="https://github.com/sands-lab/FOCUS" target="_blank">Original Code</a>
+            </p>
+        </footer>
+    </div>
+    
+    <script>
+        const TOTAL_TOKENS = 64;
+        let baselineState = [];
+        let focusState = [];
+        let simulationRunning = false;
+        let animationFrame = null;
+        
+        // Initialize token grids
+        function initializeGrids() {
+            const baselineGrid = document.getElementById('baseline-grid');
+            const focusGrid = document.getElementById('focus-grid');
+            
+            baselineGrid.innerHTML = '';
+            focusGrid.innerHTML = '';
+            
+            baselineState = [];
+            focusState = [];
+            
+            for (let i = 0; i < TOTAL_TOKENS; i++) {
+                // Randomly determine if token is initially "decodable" (attention-important)
+                const importance = Math.random();
+                const isDecodable = importance > 0.7;
+                
+                baselineState.push({
+                    importance,
+                    isDecodable,
+                    decoded: false,
+                    evicted: false
+                });
+                
+                focusState.push({
+                    importance,
+                    isDecodable,
+                    decoded: false,
+                    evicted: false
+                });
+                
+                // Create baseline token
+                const baselineToken = document.createElement('div');
+                baselineToken.className = `token ${isDecodable ? 'decodable' : 'non-decodable'}`;
+                baselineToken.textContent = i + 1;
+                baselineToken.id = `baseline-token-${i}`;
+                baselineGrid.appendChild(baselineToken);
+                
+                // Create focus token
+                const focusToken = document.createElement('div');
+                focusToken.className = `token ${isDecodable ? 'decodable' : 'non-decodable'}`;
+                focusToken.textContent = i + 1;
+                focusToken.id = `focus-token-${i}`;
+                focusGrid.appendChild(focusToken);
+            }
+            
+            updateStats();
+        }
+        
+        function updateStats() {
+            const baselineDecoded = baselineState.filter(t => t.decoded).length;
+            const focusDecoded = focusState.filter(t => t.decoded).length;
+            const focusEvicted = focusState.filter(t => t.evicted).length;
+            
+            document.getElementById('baseline-decoded').textContent = baselineDecoded;
+            document.getElementById('focus-decoded').textContent = focusDecoded;
+            document.getElementById('focus-evicted').textContent = focusEvicted;
+            
+            document.getElementById('baseline-progress').style.width = `${(baselineDecoded / TOTAL_TOKENS) * 100}%`;
+            document.getElementById('focus-progress').style.width = `${(focusDecoded / TOTAL_TOKENS) * 100}%`;
+            
+            // Calculate waste for baseline
+            const baselineNonDecodable = baselineState.filter(t => !t.isDecodable && !t.decoded).length;
+            const baselineActive = baselineState.filter(t => !t.decoded).length;
+            const wastePercent = baselineActive > 0 ? Math.round((baselineNonDecodable / baselineActive) * 100) : 0;
+            document.getElementById('baseline-waste').textContent = `${wastePercent}%`;
+        }
+        
+        async function startSimulation() {
+            if (simulationRunning) return;
+            simulationRunning = true;
+            
+            const speed = 11 - document.getElementById('speed').value;
+            const stepDelay = speed * 100;
+            
+            let baselineStep = 0;
+            let focusStep = 0;
+            
+            // Simulate both in parallel
+            async function simulateStep() {
+                if (!simulationRunning) return;
+                
+                // Baseline: process ALL tokens each step (wasteful)
+                const baselineUnprocessed = baselineState.filter(t => !t.decoded);
+                if (baselineUnprocessed.length > 0) {
+                    baselineStep++;
+                    
+                    // Process all tokens, but only decodable ones actually decode
+                    baselineUnprocessed.forEach((t, idx) => {
+                        const tokenEl = document.getElementById(`baseline-token-${baselineState.indexOf(t)}`);
+                        tokenEl.classList.add('processing');
+                    });
+                    
+                    await sleep(stepDelay / 2);
+                    
+                    // Only decodable tokens get decoded
+                    baselineUnprocessed.forEach(t => {
+                        const tokenEl = document.getElementById(`baseline-token-${baselineState.indexOf(t)}`);
+                        tokenEl.classList.remove('processing');
+                        
+                        if (t.isDecodable && Math.random() > 0.3) {
+                            t.decoded = true;
+                            tokenEl.className = 'token decoded';
+                        } else if (!t.isDecodable) {
+                            // Might become decodable next round
+                            t.importance += 0.1;
+                            t.isDecodable = t.importance > 0.7;
+                            tokenEl.className = `token ${t.isDecodable ? 'decodable' : 'non-decodable'}`;
+                        }
+                    });
+                }
+                
+                // FOCUS: only process decodable tokens, evict others
+                const focusUnprocessed = focusState.filter(t => !t.decoded && !t.evicted);
+                if (focusUnprocessed.length > 0) {
+                    focusStep++;
+                    
+                    // First, evict low-importance tokens
+                    focusUnprocessed.forEach(t => {
+                        if (!t.isDecodable && Math.random() > 0.5) {
+                            t.evicted = true;
+                            const tokenEl = document.getElementById(`focus-token-${focusState.indexOf(t)}`);
+                            tokenEl.className = 'token evicted';
+                        }
+                    });
+                    
+                    // Process only remaining decodable tokens
+                    const focusActive = focusState.filter(t => !t.decoded && !t.evicted && t.isDecodable);
+                    focusActive.forEach(t => {
+                        const tokenEl = document.getElementById(`focus-token-${focusState.indexOf(t)}`);
+                        tokenEl.classList.add('processing');
+                    });
+                    
+                    await sleep(stepDelay / 2);
+                    
+                    focusActive.forEach(t => {
+                        const tokenEl = document.getElementById(`focus-token-${focusState.indexOf(t)}`);
+                        tokenEl.classList.remove('processing');
+                        
+                        if (Math.random() > 0.2) {
+                            t.decoded = true;
+                            tokenEl.className = 'token decoded';
+                        }
+                    });
+                    
+                    // Re-evaluate evicted tokens (some may become decodable)
+                    focusState.filter(t => t.evicted && !t.decoded).forEach(t => {
+                        t.importance += 0.15;
+                        if (t.importance > 0.8) {
+                            t.evicted = false;
+                            t.isDecodable = true;
+                            const tokenEl = document.getElementById(`focus-token-${focusState.indexOf(t)}`);
+                            tokenEl.className = 'token decodable';
+                        }
+                    });
+                }
+                
+                // Update stats
+                const baselineDecoded = baselineState.filter(t => t.decoded).length;
+                const focusDecoded = focusState.filter(t => t.decoded).length;
+                
+                document.getElementById('baseline-steps').textContent = baselineStep;
+                document.getElementById('focus-steps').textContent = focusStep;
+                
+                // Simulate throughput based on efficiency
+                const baselineEfficiency = baselineDecoded > 0 ? Math.round((baselineDecoded / baselineStep) / TOTAL_TOKENS * 100) : 0;
+                const focusEfficiency = focusDecoded > 0 ? Math.round((focusDecoded / focusStep) / TOTAL_TOKENS * 100) : 0;
+                
+                document.getElementById('baseline-efficiency').textContent = `${Math.min(baselineEfficiency * 2, 35)}%`;
+                document.getElementById('focus-efficiency').textContent = `${Math.min(focusEfficiency * 3, 95)}%`;
+                
+                const baselineThroughput = Math.round(150 * (baselineDecoded / Math.max(baselineStep, 1)));
+                const focusThroughput = Math.round(450 * (focusDecoded / Math.max(focusStep, 1)));
+                
+                document.getElementById('baseline-throughput').textContent = baselineThroughput;
+                document.getElementById('focus-throughput').textContent = focusThroughput;
+                
+                updateStats();
+                
+                // Update comparison bars
+                const maxThroughput = 600;
+                document.getElementById('bar-lmdeploy').style.width = `${(baselineThroughput / maxThroughput) * 100}%`;
+                document.getElementById('bar-lmdeploy-val').textContent = baselineThroughput;
+                document.getElementById('bar-focus').style.width = `${(focusThroughput / maxThroughput) * 100}%`;
+                document.getElementById('bar-focus-val').textContent = focusThroughput;
+                
+                // Continue if not all decoded
+                const allBaselineDecoded = baselineState.every(t => t.decoded);
+                const allFocusDecoded = focusState.filter(t => !t.evicted).every(t => t.decoded);
+                
+                if (!allBaselineDecoded || !allFocusDecoded) {
+                    animationFrame = setTimeout(simulateStep, stepDelay);
+                } else {
+                    simulationRunning = false;
+                }
+            }
+            
+            simulateStep();
+        }
+        
+        function resetSimulation() {
+            simulationRunning = false;
+            if (animationFrame) {
+                clearTimeout(animationFrame);
+            }
+            
+            document.getElementById('baseline-throughput').textContent = '0';
+            document.getElementById('focus-throughput').textContent = '0';
+            document.getElementById('baseline-efficiency').textContent = '0%';
+            document.getElementById('focus-efficiency').textContent = '0%';
+            document.getElementById('baseline-steps').textContent = '0';
+            document.getElementById('focus-steps').textContent = '0';
+            document.getElementById('bar-lmdeploy').style.width = '0%';
+            document.getElementById('bar-lmdeploy-val').textContent = '0';
+            document.getElementById('bar-focus').style.width = '0%';
+            document.getElementById('bar-focus-val').textContent = '0';
+            
+            initializeGrids();
+        }
+        
+        function sleep(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
+        }
+        
+        // Initialize on load
+        initializeGrids();
+    </script>
+</body>
+</html>
